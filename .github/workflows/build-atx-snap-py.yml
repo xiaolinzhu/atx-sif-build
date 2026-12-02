@@ -1,13 +1,79 @@
-# Python half of ATX_snap@5f29ff9 for Stage 4 R2 (STAGE4_R2_DESIGN.md §1.2). No R: R comes from the
-# Marlowe ArchR conda env + stage4_r2/Rlib at run time. No latch: shimmed by the R2 driver.
-# Recorded drift from the private Latch base image: Python 3.10 (base unknown); numpy<2 and cython<3
-# constraints (numpy is unpinned upstream; MACS2 2.2.9.1 needs them to build).
-FROM python:3.10.14-slim-bookworm
-RUN apt-get update && apt-get install -y --no-install-recommends bedtools build-essential procps zlib1g-dev git \
-    && rm -rf /var/lib/apt/lists/*
-COPY requirements.txt /opt/req/requirements.txt
-RUN printf 'numpy<2\ncython<3\n' > /opt/req/constraints.txt \
-    && python3 -m pip install --no-cache-dir -c /opt/req/constraints.txt numpy cython "setuptools==61.0.0" wheel \
-    && python3 -m pip install --no-cache-dir --no-build-isolation -c /opt/req/constraints.txt MACS2==2.2.9.1 \
-    && python3 -m pip install --no-cache-dir -c /opt/req/constraints.txt -r /opt/req/requirements.txt \
-    && python3 -m pip install --no-cache-dir --no-deps https://github.com/atlasxomics/atx-common/archive/refs/tags/v0.1.0.tar.gz
+# Build the python-only image for Stage 4 R2 (ATX_snap off Latch) and convert it to a .sif.
+# Put at .github/workflows/build-atx-snap-py.yml in the same repo as build-sif.yml, together with
+# atx-snap-py/Dockerfile. Actions -> "build-atx-snap-py" -> Run workflow; download the artifact.
+name: build-atx-snap-py
+
+on:
+  workflow_dispatch:
+    inputs:
+      snap_sha:
+        description: "atlasxomics/ATX_snap commit (pinned 2026-12-01 = v0.32.5)"
+        required: true
+        default: "5f29ff9ae50e8ee8d780e2f270f39031cdbe9604"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          docker system prune -af
+          df -h /
+
+      - uses: actions/checkout@v4
+        with:
+          path: build
+
+      - name: Check out ATX_snap at the pinned commit
+        uses: actions/checkout@v4
+        with:
+          repository: atlasxomics/ATX_snap
+          ref: ${{ inputs.snap_sha }}
+          path: snap
+
+      - name: Assert commit; stage requirements.txt beside the Dockerfile
+        run: |
+          test "$(git -C snap rev-parse HEAD)" = "${{ inputs.snap_sha }}"
+          cp snap/requirements.txt build/atx-snap-py/requirements.txt
+          md5sum build/atx-snap-py/requirements.txt
+
+      - name: docker build
+        working-directory: build/atx-snap-py
+        run: docker build --platform linux/amd64 -t atx-snap-py:0.32.5 .
+
+      - name: Provenance and import smoke test
+        run: |
+          mkdir -p out
+          IMG=atx-snap-py:0.32.5
+          {
+            echo "snap_sha=${{ inputs.snap_sha }}"
+            echo "base=python:3.10.14-slim-bookworm digest=$(docker image inspect --format '{{index .RepoDigests 0}}' python:3.10.14-slim-bookworm)"
+            echo "docker_image_id=$(docker image inspect --format '{{.Id}}' $IMG)"
+            echo "python=$(docker run --rm $IMG python3 --version 2>&1)"
+            echo "glibc=$(docker run --rm $IMG ldd --version | head -1)"
+            echo "macs2=$(docker run --rm $IMG macs2 --version 2>&1 | head -1)"
+            echo "bedtools=$(docker run --rm $IMG bedtools --version)"
+          } | tee out/provenance.txt
+          docker run --rm $IMG python3 -c 'import snapatac2, scanpy, squidpy, anndata, pybedtools, harmonypy, polars, spatialdata, atx_common; print("imports OK", snapatac2.__version__, scanpy.__version__, squidpy.__version__)' | tee -a out/provenance.txt
+          docker run --rm $IMG python3 -m pip freeze > out/pip_freeze.txt
+          wc -l out/pip_freeze.txt
+
+      - uses: eWaterCycle/setup-apptainer@v2
+        with:
+          apptainer-version: 1.3.4
+
+      - name: Convert to .sif
+        run: |
+          apptainer build out/atx-snap-py_0.32.5.sif docker-daemon://atx-snap-py:0.32.5
+          apptainer exec out/atx-snap-py_0.32.5.sif macs2 --version
+          (cd out && sha256sum atx-snap-py_0.32.5.sif > atx-snap-py_0.32.5.sif.sha256 && md5sum atx-snap-py_0.32.5.sif > atx-snap-py_0.32.5.sif.md5)
+          ls -l out
+
+      - name: Upload sif + provenance
+        uses: actions/upload-artifact@v4
+        with:
+          name: atx-snap-py-sif
+          path: out/
+          compression-level: 0
