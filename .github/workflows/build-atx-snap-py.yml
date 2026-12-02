@@ -41,9 +41,14 @@ jobs:
 
       - name: docker build
         working-directory: build/atx-snap-py
-        run: docker build --platform linux/amd64 -t atx-snap-py:0.32.5 .
+        shell: bash
+        run: |
+          docker pull python:3.10.14-slim-bookworm
+          docker build --platform linux/amd64 -t atx-snap-py:0.32.5 .
 
       - name: Provenance and import smoke test
+        # shell: bash = -eo pipefail; the default shell let a failed import through `| tee` (run 46905991584)
+        shell: bash
         run: |
           mkdir -p out
           IMG=atx-snap-py:0.32.5
@@ -59,6 +64,8 @@ jobs:
           docker run --rm $IMG python3 -c 'import snapatac2, scanpy, squidpy, anndata, pybedtools, harmonypy, polars, spatialdata, atx_common; print("imports OK", snapatac2.__version__, scanpy.__version__, squidpy.__version__)' | tee -a out/provenance.txt
           docker run --rm $IMG python3 -m pip freeze > out/pip_freeze.txt
           wc -l out/pip_freeze.txt
+          grep -q '^imports OK' out/provenance.txt || { echo "import smoke test did not pass"; exit 1; }
+          grep -q 'digest=.\+@sha256:' out/provenance.txt || { echo "base digest missing"; exit 1; }
 
       - uses: eWaterCycle/setup-apptainer@v2
         with:
