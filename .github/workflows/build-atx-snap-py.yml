@@ -61,7 +61,9 @@ jobs:
             echo "macs2=$(docker run --rm $IMG macs2 --version 2>&1 | head -1)"
             echo "bedtools=$(docker run --rm $IMG bedtools --version)"
           } | tee out/provenance.txt
-          docker run --rm $IMG python3 -c 'import snapatac2, scanpy, squidpy, anndata, pybedtools, harmonypy, polars, spatialdata, atx_common; print("imports OK", snapatac2.__version__, scanpy.__version__, squidpy.__version__)' | tee -a out/provenance.txt
+          # atx_common imports latch.types; latch is NOT in the image by design (R2 shim supplies it at run time,
+          # STAGE4_R2_DESIGN.md F11/§2), so atx-common is checked as installed, not imported (run 46961417566).
+          docker run --rm $IMG python3 -c 'import importlib.metadata as m, snapatac2, scanpy, squidpy, anndata, pybedtools, harmonypy, polars, spatialdata, dask; print("imports OK", snapatac2.__version__, scanpy.__version__, squidpy.__version__, "dask", dask.__version__, "atx-common", m.version("atx-common"))' | tee -a out/provenance.txt
           docker run --rm $IMG python3 -m pip freeze > out/pip_freeze.txt
           wc -l out/pip_freeze.txt
           grep -q '^imports OK' out/provenance.txt || { echo "import smoke test did not pass"; exit 1; }
